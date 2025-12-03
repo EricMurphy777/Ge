@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Three.js 手势交互 (国内加速版)</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Microsoft YaHei', sans-serif; }
+        canvas { display: block; }
+        .input_video { display: none; }
+
+        /* UI 面板样式 */
+        #ui-container {
+            position: absolute;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(20, 20, 20, 0.85);
+            backdrop-filter: blur(10px);
+            padding: 15px 25px;
+            border-radius: 20px;
+            border: 1px solid rgba(255,255,255,0.15);
+            display: flex;
+            gap: 20px;
+            align-items: center;
+            color: white;
+            z-index: 100;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.6);
+            white-space: nowrap;
+        }
+
+        .control-group {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+        }
+
+        label { font-size: 12px; color: #aaa; letter-spacing: 1px; }
+
+        button {
+            background: rgba(255,255,255,0.1);
+            border: none;
+            color: white;
+            padding: 6px 12px;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: 0.3s;
+            font-size: 13px;
+        }
+        button:hover, button.active { background: #4a90e2; }
+        
+        /* 针对手机竖屏的简单的响应式调整 */
+        @media (max-width: 600px) {
+            #ui-container {
+                flex-wrap: wrap;
+                justify-content: center;
+                width: 90%;
+                bottom: 10px;
+            }
+        }
+
+        input[type="color"] {
+            -webkit-appearance: none;
+            border: none;
+            width: 30px;
+            height: 30px;
+            border-radius: 50%;
+            cursor: pointer;
+            background: none;
+        }
+        input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+        input[type="color"]::-webkit-color-swatch { border: 2px solid #fff; border-radius: 50%; }
+
+        #loading {
+            position: absolute;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            font-size: 20px;
+            pointer-events: none;
+            text-align: center;
+            line-height: 1.6;
+        }
+    </style>
+    
+    <script src="https://cdn.bootcdn.net/ajax/libs/three.js/r128/three.min.js"></script>
+    
+    <script src="https://npm.elemecdn.com/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://npm.elemecdn.com/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://npm.elemecdn.com/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://npm.elemecdn.com/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+    <div id="loading">
+        正在加载 AI 模型...<br>
+        <span style="font-size:14px; color:#888;">首次加载可能需要 5-10 秒<br>请确保允许摄像头权限</span>
+    </div>
+
+    <video class="input_video"></video>
+
+    <div id="ui-container">
+        <div class="control-group">
+            <label>模型形状</label>
+            <div style="display:flex; gap:5px;">
+                <button onclick="setShape('heart')" class="active">爱心</button>
+                <button onclick="setShape('flower')">花朵</button>
+                <button onclick="setShape('saturn')">土星</button>
+                <button onclick="setShape('knot')">佛系</button>
+                <button onclick="setShape('fireworks')">烟花</button>
+            </div>
+        </div>
+
+        <div class="control-group">
+            <label>颜色</label>
+            <input type="color" id="colorPicker" value="#ff0055">
+        </div>
+
+        <div class="control-group">
+            <label>控制</label>
+            <button onclick="toggleFullScreen()">全屏</button>
+        </div>
+    </div>
+
+<script>
+    // --- Three.js 初始化 ---
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x000000, 0.002);
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+    camera.position.z = 30;
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(window.devicePixelRatio);
+    document.body.appendChild(renderer.domElement);
+
+    // --- 粒子系统 ---
+    const particleCount = 12000; // 稍微降低数量以保证国内部分低端设备流畅度
+    const geometry = new THREE.BufferGeometry();
+    const positions = new Float32Array(particleCount * 3);
+    const targetPositions = new Float32Array(particleCount * 3);
+    
+    for(let i=0; i<particleCount*3; i++) {
+        positions[i] = (Math.random() - 0.5) * 50;
+        targetPositions[i] = positions[i];
+    }
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+    const material = new THREE.PointsMaterial({
+        color: 0xff0055,
+        size: 0.3, // 稍微调大一点点
+        transparent: true,
+        opacity: 0.8,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+    });
+    const particles = new THREE.Points(geometry, material);
+    scene.add(particles);
+
+    // --- 形状逻辑 ---
+    function getSpherePoint(r) {
+        const u = Math.random();
+        const v = Math.random();
+        const theta = 2 * Math.PI * u;
+        const phi = Math.acos(2 * v - 1);
+        return {
+            x: r * Math.sin(phi) * Math.cos(theta),
+            y: r * Math.sin(phi) * Math.sin(theta),
+            z: r * Math.cos(phi)
+        };
+    }
+
+    const shapes = {
+        heart: (i) => {
+            const t = Math.random() * Math.PI * 2;
+            const x = 16 * Math.pow(Math.sin(t), 3);
+            const y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+            const z = (Math.random() - 0.5) * 6;
+            return { x: x * 0.6, y: y * 0.6, z: z };
+        },
+        saturn: (i) => {
+            if (i < particleCount * 0.6) return getSpherePoint(8);
+            const angle = Math.random() * Math.PI * 2;
+            const radius = 12 + Math.random() * 8;
+            return { x: Math.cos(angle) * radius, y: (Math.random() - 0.5), z: Math.sin(angle) * radius };
+        },
+        flower: (i) => {
+            const theta = Math.random() * Math.PI * 2;
+            const k = 5; 
+            const r = Math.cos(k * theta) * 10 + 3; 
+            const z = (Math.random() - 0.5) * 5;
+            return { x: r * Math.cos(theta), y: r * Math.sin(theta), z: z };
+        },
+        knot: (i) => {
+            const u = Math.random() * Math.PI * 2;
+            const p = 2, q = 3;
+            const r = 0.6 * (2 + Math.sin(q * u));
+            const x = 10 * r * Math.cos(p * u);
+            const y = 10 * r * Math.sin(p * u);
+            const z = 10 * 0.6 * Math.cos(q * u);
+            return { x: x + (Math.random()-0.5), y: y + (Math.random()-0.5), z: z + (Math.random()-0.5) };
+        },
+        fireworks: (i) => {
+            const p = getSpherePoint(18);
+            return { x: p.x, y: p.y, z: p.z };
+        }
+    };
+
+    let currentShape = 'heart';
+    function calculateTargetPositions(shapeName) {
+        const shapeFunc = shapes[shapeName];
+        for(let i=0; i<particleCount; i++) {
+            const pos = shapeFunc(i);
+            targetPositions[i*3] = pos.x;
+            targetPositions[i*3+1] = pos.y;
+            targetPositions[i*3+2] = pos.z;
+        }
+    }
+    calculateTargetPositions('heart');
+
+    window.setShape = (name) => {
+        currentShape = name;
+        calculateTargetPositions(name);
+        document.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+        event.target.classList.add('active');
+    };
+
+    document.getElementById('colorPicker').addEventListener('input', (e) => {
+        material.color.set(e.target.value);
+    });
+
+    window.toggleFullScreen = () => {
+        if (!document.fullscreenElement) document.documentElement.requestFullscreen();
+        else if (document.exitFullscreen) document.exitFullscreen();
+    };
+
+    // --- MediaPipe 国内源配置 ---
+    const videoElement = document.getElementsByClassName('input_video')[0];
+    let handDistance = 1.0;
+    let targetHandDistance = 1.0;
+
+    function onResults(results) {
+        const loading = document.getElementById('loading');
+        if(loading) loading.style.display = 'none';
+
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length === 2) {
+            const hand1 = results.multiHandLandmarks[0][9];
+            const hand2 = results.multiHandLandmarks[1][9];
+            const dx = Math.abs(hand1.x - hand2.x);
+            const dy = Math.abs(hand1.y - hand2.y);
+            const distance = Math.sqrt(dx*dx + dy*dy);
+            
+            // 调整灵敏度
+            targetHandDistance = 0.5 + (distance - 0.1) * 3.5; 
+            if(targetHandDistance < 0.2) targetHandDistance = 0.2;
+            if(targetHandDistance > 2.5) targetHandDistance = 2.5;
+        } else {
+            targetHandDistance = 1.0;
+        }
+    }
+
+    const hands = new Hands({locateFile: (file) => {
+        // !!! 关键修改：强制指向国内镜像源 !!!
+        return `https://npm.elemecdn.com/@mediapipe/hands/${file}`;
+    }});
+
+    hands.setOptions({
+        maxNumHands: 2,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.5,
+        minTrackingConfidence: 0.5
+    });
+    hands.onResults(onResults);
+
+    // 启动摄像头
+    const cameraUtils = new Camera(videoElement, {
+        onFrame: async () => { await hands.send({image: videoElement}); },
+        width: 640,
+        height: 480
+    });
+    
+    // 简单错误处理
+    try {
+        cameraUtils.start();
+    } catch(e) {
+        alert("摄像头启动失败，请检查浏览器权限。");
+    }
+
+    // --- 动画循环 ---
+    const clock = new THREE.Clock();
+    function animate() {
+        requestAnimationFrame(animate);
+        const time = clock.getElapsedTime();
+        
+        handDistance += (targetHandDistance - handDistance) * 0.08;
+
+        const positionsAttribute = geometry.attributes.position;
+        const currentPositions = positionsAttribute.array;
+
+        for(let i=0; i<particleCount; i++) {
+            const ix = i * 3, iy = i * 3 + 1, iz = i * 3 + 2;
+            const tx = targetPositions[ix] * handDistance;
+            const ty = targetPositions[iy] * handDistance;
+            const tz = targetPositions[iz] * handDistance;
+
+            const noise = Math.sin(time * 1.5 + i) * 0.03;
+            currentPositions[ix] += (tx - currentPositions[ix]) * 0.08 + noise;
+            currentPositions[iy] += (ty - currentPositions[iy]) * 0.08 + noise;
+            currentPositions[iz] += (tz - currentPositions[iz]) * 0.08;
+        }
+        positionsAttribute.needsUpdate = true;
+        
+        particles.rotation.y += 0.002;
+        particles.rotation.z = Math.sin(time * 0.5) * 0.05;
+        renderer.render(scene, camera);
+    }
+
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    animate();
+</script>
+</body>
+</html>
